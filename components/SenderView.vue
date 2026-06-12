@@ -123,8 +123,13 @@ const text = ref('')
 const sending = ref(false)
 const sent = ref(false)
 const sendError = ref('')
+let sentTimer: ReturnType<typeof setTimeout> | null = null
 
 usePresence(props.roomHash)
+
+onBeforeUnmount(() => {
+  if (sentTimer) clearTimeout(sentTimer)
+})
 
 onMounted(async () => {
   try {
@@ -169,7 +174,8 @@ async function send() {
 
     sent.value = true
     text.value = ''
-    setTimeout(() => (sent.value = false), 2200)
+    if (sentTimer) clearTimeout(sentTimer)
+    sentTimer = setTimeout(() => (sent.value = false), 2200)
   } catch (e: any) {
     sendError.value = e?.data?.statusMessage || e?.message || 'Failed to send.'
   } finally {

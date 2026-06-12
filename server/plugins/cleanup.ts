@@ -53,5 +53,5 @@ export default defineNitroPlugin(() => {
   // Boot sweep, then hourly.
   sweep()
   const timer = setInterval(sweep, 60 * 60 * 1000)
-  timer.unref?.()
+  timer.unref()
 })

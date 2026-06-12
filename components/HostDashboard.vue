@@ -295,14 +295,28 @@ async function connect() {
       backoff = 1000
     }
     es.addEventListener('backlog', async (e) => {
-      const rows = JSON.parse((e as MessageEvent).data)
-      for (const row of rows) await ingestRow(row)
+      try {
+        const rows = JSON.parse((e as MessageEvent).data)
+        for (const row of rows) await ingestRow(row)
+      } catch {
+        /* malformed frame — ignore, stream stays open */
+      }
     })
     es.addEventListener('message', (e) => {
-      ingestRow(JSON.parse((e as MessageEvent).data))
+      // ingestRow is async; guard the parse and the promise so a malformed
+      // frame or IDB error can't become an unhandled rejection.
+      try {
+        ingestRow(JSON.parse((e as MessageEvent).data)).catch(() => {})
+      } catch {
+        /* ignore malformed message frame */
+      }
     })
     es.addEventListener('presence', (e) => {
-      online.value = JSON.parse((e as MessageEvent).data).online
+      try {
+        online.value = JSON.parse((e as MessageEvent).data).online
+      } catch {
+        /* ignore malformed presence frame */
+      }
     })
     es.onerror = () => {
       es?.close()

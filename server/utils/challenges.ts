@@ -14,7 +14,8 @@ interface Challenge {
 }
 
 const challenges = new Map<string, Challenge>()
-const TTL_MS = 60_000
+// Configurable so tests can exercise expiry deterministically; 60s in prod.
+const TTL_MS = Number(process.env.CHALLENGE_TTL_MS) || 60_000
 
 export function issueChallenge(roomHash: string): { nonce: string; challenge: string } {
   const nonce = randomBytes(16).toString('hex')
@@ -23,24 +24,23 @@ export function issueChallenge(roomHash: string): { nonce: string; challenge: st
   return { nonce, challenge: value }
 }
 
-/** Look up a challenge without consuming it (verification happens separately). */
-export function peekChallenge(nonce: string, roomHash: string): string | null {
+/**
+ * Atomically claim (read-and-burn) a challenge. Because this deletes the entry
+ * synchronously — before the caller's `await verifySignature` yields the event
+ * loop — two concurrent requests carrying the same captured (nonce, signature)
+ * can never both pass: the first claim wins, the second gets null. This is what
+ * makes the single-use guarantee hold under concurrency.
+ */
+export function claimChallenge(nonce: string, roomHash: string): string | null {
   const entry = challenges.get(nonce)
   if (!entry) return null
-  if (entry.roomHash !== roomHash || entry.expires < Date.now()) {
-    challenges.delete(nonce)
-    return null
-  }
+  challenges.delete(nonce) // burn on claim, regardless of outcome
+  if (entry.roomHash !== roomHash || entry.expires < Date.now()) return null
   return entry.value
-}
-
-/** Consume (burn) a challenge so it can never be replayed. */
-export function consumeChallenge(nonce: string): void {
-  challenges.delete(nonce)
 }
 
 // Opportunistic GC of expired challenges.
 setInterval(() => {
   const now = Date.now()
   for (const [nonce, c] of challenges) if (c.expires < now) challenges.delete(nonce)
-}, 30_000).unref?.()
+}, 30_000).unref()

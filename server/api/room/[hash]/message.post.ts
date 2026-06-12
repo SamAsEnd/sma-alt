@@ -16,7 +16,7 @@ export default defineEventHandler(async (event) => {
   const roomHash = getRouterParam(event, 'hash')!
   const body = await readBody<MessageBody>(event)
 
-  if (!body?.epoch_id || !body?.ephemeral_pubkey || !body?.encrypted_payload) {
+  if (!body || !body.epoch_id || !body.ephemeral_pubkey || !body.encrypted_payload) {
     throw createError({ statusCode: 400, statusMessage: 'incomplete message bundle' })
   }
   // Defensive size cap (~64 KiB of base64) to keep the drop-box cheap.

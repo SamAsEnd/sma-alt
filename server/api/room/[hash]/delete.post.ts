@@ -1,5 +1,5 @@
 import { useDatabase } from '~~/server/utils/db'
-import { peekChallenge, consumeChallenge } from '~~/server/utils/challenges'
+import { claimChallenge } from '~~/server/utils/challenges'
 import { verifySignature } from '~~/server/utils/verify'
 
 interface DeleteBody {
@@ -22,15 +22,15 @@ export default defineEventHandler(async (event) => {
     .get(roomHash) as { public_key: string } | undefined
   if (!room) throw createError({ statusCode: 404, statusMessage: 'room not found' })
 
-  if (!body?.nonce || !body?.sig) {
+  if (!body || !body.nonce || !body.sig) {
     throw createError({ statusCode: 401, statusMessage: 'challenge required' })
   }
-  const challenge = peekChallenge(body.nonce, roomHash)
+  // Claim (burn) synchronously before the await to defeat concurrent replay.
+  const challenge = claimChallenge(body.nonce, roomHash)
   if (!challenge) throw createError({ statusCode: 401, statusMessage: 'challenge expired' })
 
   const valid = await verifySignature(room.public_key, body.sig, challenge)
   if (!valid) throw createError({ statusCode: 403, statusMessage: 'signature rejected' })
-  consumeChallenge(body.nonce)
 
   const tx = db.transaction(() => {
     db.prepare('DELETE FROM messages WHERE room_hash = ?').run(roomHash)

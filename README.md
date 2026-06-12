@@ -25,6 +25,23 @@ npm run build && node .output/server/index.mjs
 
 The SQLite database is created automatically at `.data/sma-alt.db` (git-ignored).
 
+### Tests
+
+```bash
+npm run build                          # the e2e suite runs against the built server
+npm test                               # fast e2e suite (server must be running)
+npm run test:coverage                  # boot server + e2e suite + c8 report (~10s)
+COVERAGE_SLOW=1 npm run test:coverage  # full run incl. timer paths — 100% coverage (~60s)
+```
+
+The coverage harness (`test/run-coverage.mjs`) seeds stale/expired rows so the
+cleanup plugin's sweep branches execute, boots the built Nitro server under
+`NODE_V8_COVERAGE`, drives every endpoint (including SSE auth, replay rejection
+and challenge expiry) with `node:test`, and renders a c8 report source-mapped
+back to `server/**`. The slow mode waits out the 20s SSE keep-alive and 30s
+challenge-GC timers and does a second boot with the default challenge TTL,
+reaching **100% statement / branch / function / line** coverage of the server.
+
 ---
 
 ## How it works

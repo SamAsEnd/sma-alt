@@ -21,7 +21,7 @@ interface CreateBody {
 export default defineEventHandler(async (event) => {
   const body = await readBody<CreateBody>(event)
 
-  if (!body?.public_key || !Array.isArray(body.epochs) || body.epochs.length === 0) {
+  if (!body || !body.public_key || !Array.isArray(body.epochs) || body.epochs.length === 0) {
     throw createError({ statusCode: 400, statusMessage: 'public_key and epochs are required' })
   }
   if (body.epochs.length > 24 * 8) {

@@ -13,7 +13,7 @@ export default defineEventHandler(async (event) => {
   const roomHash = getRouterParam(event, 'hash')!
   const body = await readBody<PingBody>(event)
 
-  if (!body?.session_id || body.session_id.length > 128) {
+  if (!body || !body.session_id || body.session_id.length > 128) {
     throw createError({ statusCode: 400, statusMessage: 'session_id required' })
   }
 

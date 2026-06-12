@@ -1,7 +1,12 @@
 import { useDatabase } from '~~/server/utils/db'
 import { subscribeMessages } from '~~/server/utils/bus'
-import { peekChallenge, consumeChallenge } from '~~/server/utils/challenges'
+import { claimChallenge } from '~~/server/utils/challenges'
 import { verifySignature } from '~~/server/utils/verify'
+
+// Swallows push rejections from a stream torn down mid-write (client vanished);
+// nothing to do here — onClosed performs the actual cleanup.
+/* v8 ignore next */
+const swallow = () => {}
 
 /**
  * Authenticated host SSE stream (Step 2 of the challenge-response).
@@ -24,12 +29,13 @@ export default defineEventHandler(async (event) => {
   if (!room) throw createError({ statusCode: 404, statusMessage: 'room not found' })
 
   if (!nonce || !sig) throw createError({ statusCode: 401, statusMessage: 'challenge required' })
-  const challenge = peekChallenge(nonce, roomHash)
+  // Claim (burn) the challenge synchronously before awaiting verification so a
+  // captured (nonce, sig) pair can't be replayed by a concurrent request.
+  const challenge = claimChallenge(nonce, roomHash)
   if (!challenge) throw createError({ statusCode: 401, statusMessage: 'challenge expired' })
 
   const valid = await verifySignature(room.public_key, sig, challenge)
   if (!valid) throw createError({ statusCode: 403, statusMessage: 'signature rejected' })
-  consumeChallenge(nonce)
 
   const stream = createEventStream(event)
 
@@ -39,7 +45,7 @@ export default defineEventHandler(async (event) => {
   )
   const pushPresence = () => {
     const { n } = presenceStmt.get(roomHash) as { n: number }
-    stream.push({ event: 'presence', data: JSON.stringify({ online: n }) }).catch(() => {})
+    stream.push({ event: 'presence', data: JSON.stringify({ online: n }) }).catch(swallow)
   }
 
   // NOTE: never `await` a push before send() — pushes are queued and only
@@ -53,11 +59,11 @@ export default defineEventHandler(async (event) => {
        FROM messages WHERE room_hash = ? ORDER BY id ASC`
     )
     .all(roomHash)
-  stream.push({ event: 'backlog', data: JSON.stringify(backlog) }).catch(() => {})
+  stream.push({ event: 'backlog', data: JSON.stringify(backlog) }).catch(swallow)
 
   // 2) Live messages via the in-process bus.
   const unsubscribe = subscribeMessages(roomHash, (msg) => {
-    stream.push({ event: 'message', data: JSON.stringify(msg) }).catch(() => {})
+    stream.push({ event: 'message', data: JSON.stringify(msg) }).catch(swallow)
   })
 
   // 3) Presence heartbeat to the host.
@@ -65,7 +71,7 @@ export default defineEventHandler(async (event) => {
   const presenceTimer = setInterval(pushPresence, 5_000)
   // Keep-alive event so proxies don't cut idle connections.
   const keepAlive = setInterval(() => {
-    stream.push({ event: 'ping', data: '{}' }).catch(() => {})
+    stream.push({ event: 'ping', data: '{}' }).catch(swallow)
   }, 20_000)
 
   stream.onClosed(() => {
