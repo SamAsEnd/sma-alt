@@ -391,15 +391,21 @@ async function destroyRoom() {
     )) as { nonce: string; challenge: string }
     const sig = await signWithMaster(props.record.masterPrivateKey, challenge)
     await $fetch(`/api/room/${props.roomHash}/delete`, { method: 'POST', body: { nonce, sig } })
-
-    closedByUs = true
-    es?.close()
-    await idbPurgeRoom(props.roomHash)
-    await router.push('/')
   } catch (e: any) {
-    destroyError.value = e?.data?.statusMessage || e?.message || 'Failed to destroy room.'
-    destroying.value = false
+    const status = e?.statusCode ?? e?.status ?? e?.response?.status
+    if (status !== 404) {
+      destroyError.value = e?.data?.statusMessage || e?.message || 'Failed to destroy room.'
+      destroying.value = false
+      return
+    }
+    // 404: the server already forgot this room (expired, destroyed elsewhere,
+    // or erased) — still wipe the local keys and cache below.
   }
+
+  closedByUs = true
+  es?.close()
+  await idbPurgeRoom(props.roomHash)
+  await router.push('/')
 }
 
 // --- share message as image --------------------------------------------------
