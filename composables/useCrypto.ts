@@ -251,14 +251,3 @@ export async function decryptFromEpoch(
   const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, aesKey, ct)
   return JSON.parse(new TextDecoder().decode(plain))
 }
-
-/** Stable soft-color avatar derived from an ephemeral pubkey hash. */
-export async function avatarFor(ephemeralPubB64: string): Promise<{ hue: number; label: string }> {
-  const digest = new Uint8Array(
-    await crypto.subtle.digest('SHA-256', b64urlToBuf(ephemeralPubB64))
-  )
-  const hue = ((digest[0] << 8) | digest[1]) % 360
-  const alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
-  const label = alphabet[digest[2] % 32] + alphabet[digest[3] % 32]
-  return { hue, label }
-}

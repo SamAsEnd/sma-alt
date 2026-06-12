@@ -78,6 +78,7 @@
       <TransitionGroup name="slide" tag="div" class="space-y-3">
         <article
           v-for="m in messages"
+          :id="`msg-${m.id}`"
           :key="m.id"
           class="card flex gap-3 p-4"
         >
@@ -94,24 +95,34 @@
           </div>
 
           <div class="min-w-0 flex-1">
-            <div class="flex items-baseline justify-between gap-2">
+            <div class="flex items-center justify-between gap-2">
               <span class="truncate text-sm font-semibold" :style="{ color: `hsl(${m.hue} 80% 72%)` }">
                 {{ m.alias }}
               </span>
-              <time class="shrink-0 font-mono text-[10px] text-slate-500">{{ formatTime(m.ts) }}</time>
+              <span class="flex shrink-0 items-center gap-2">
+                <time class="font-mono text-[10px] text-slate-500">{{ formatTime(m.ts) }}</time>
+                <!-- Copy this message card to the clipboard as a PNG -->
+                <button
+                  data-share-exclude
+                  class="text-slate-500 transition-colors hover:text-accent focus:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 rounded"
+                  :title="sharedId === m.id ? 'Copied as image' : 'Copy message as image'"
+                  @click="shareMessage(m)"
+                >
+                  <svg v-if="sharedId !== m.id" viewBox="0 0 24 24" class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="1.8">
+                    <path d="M23 19a2 2 0 01-2 2H3a2 2 0 01-2-2V8a2 2 0 012-2h4l2-3h6l2 3h4a2 2 0 012 2z" stroke-linecap="round" stroke-linejoin="round" />
+                    <circle cx="12" cy="13" r="4" />
+                  </svg>
+                  <svg v-else viewBox="0 0 24 24" class="h-3.5 w-3.5 text-emerald-400" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <path d="M5 13l4 4L19 7" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </button>
+              </span>
             </div>
 
             <p v-if="!m.undecryptable" class="mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-200">{{ m.text }}</p>
             <p v-else class="mt-1 text-sm italic text-slate-500">
               🔒 Epoch key destroyed — this message can no longer be decrypted (forward secrecy).
             </p>
-
-            <span v-if="!m.undecryptable" class="badge mt-2 border-accent/20 bg-accent/[0.04] text-[10px] text-accent-soft">
-              <svg viewBox="0 0 24 24" class="h-3 w-3" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M5 13l4 4L19 7" stroke-linecap="round" stroke-linejoin="round" />
-              </svg>
-              Decrypted Client-Side
-            </span>
           </div>
         </article>
       </TransitionGroup>
@@ -147,12 +158,13 @@
 </template>
 
 <script setup lang="ts">
+import { toBlob } from 'html-to-image'
 import {
   decryptFromEpoch,
   signWithMaster,
-  avatarFor,
   epochIdFor
 } from '~/composables/useCrypto'
+import { avatarForAlias } from '~/composables/useAvatar'
 import {
   idbGetEpoch,
   idbListEpochs,
@@ -209,21 +221,33 @@ const remainingLabel = computed(() => {
 })
 
 // --- decryption ------------------------------------------------------------
+/**
+ * Parse SQLite's `CURRENT_TIMESTAMP` format ("YYYY-MM-DD HH:MM:SS", UTC but
+ * without a zone marker) into epoch millis; bare Date.parse would read it as
+ * local time.
+ */
+function serverTs(createdAt?: string): number {
+  if (!createdAt) return Date.now()
+  const t = Date.parse(createdAt.includes('T') ? createdAt : createdAt.replace(' ', 'T') + 'Z')
+  return Number.isNaN(t) ? Date.now() : t
+}
+
 async function ingestRow(row: {
   id: number
   epoch_id: string
   ephemeral_pubkey: string
   encrypted_payload: string
+  created_at?: string
 }) {
   if (seen.has(row.id)) return
   seen.add(row.id)
 
-  const { hue, label } = await avatarFor(row.ephemeral_pubkey)
   let ui: UiMessage
 
   const ep = await idbGetEpoch(props.roomHash, row.epoch_id)
   if (!ep) {
-    ui = { id: row.id, alias: 'unknown', text: '', ts: Date.now(), hue, label, epoch_id: row.epoch_id, undecryptable: true }
+    const { hue, label } = avatarForAlias('unknown')
+    ui = { id: row.id, alias: 'unknown', text: '', ts: serverTs(row.created_at), hue, label, epoch_id: row.epoch_id, undecryptable: true }
   } else {
     try {
       const plain = await decryptFromEpoch(
@@ -232,11 +256,13 @@ async function ingestRow(row: {
         row.encrypted_payload,
         row.epoch_id
       )
+      const alias = String(plain.alias || 'anonymous').slice(0, 60)
+      const { hue, label } = avatarForAlias(alias)
       ui = {
         id: row.id,
-        alias: String(plain.alias || 'anonymous').slice(0, 60),
+        alias,
         text: String(plain.text || ''),
-        ts: Number(plain.ts) || Date.now(),
+        ts: Number(plain.ts) || serverTs(row.created_at),
         hue,
         label,
         epoch_id: row.epoch_id,
@@ -254,7 +280,8 @@ async function ingestRow(row: {
         epoch_id: row.epoch_id
       })
     } catch {
-      ui = { id: row.id, alias: 'unknown', text: '', ts: Date.now(), hue, label, epoch_id: row.epoch_id, undecryptable: true }
+      const { hue, label } = avatarForAlias('unknown')
+      ui = { id: row.id, alias: 'unknown', text: '', ts: serverTs(row.created_at), hue, label, epoch_id: row.epoch_id, undecryptable: true }
     }
   }
 
@@ -263,13 +290,14 @@ async function ingestRow(row: {
 
 function insertSorted(ui: UiMessage) {
   const arr = messages.value
+  // Newest first: descending ts, ties broken by descending id.
   let i = arr.length
-  while (i > 0 && arr[i - 1].id > ui.id) i--
+  while (i > 0 && (arr[i - 1].ts < ui.ts || (arr[i - 1].ts === ui.ts && arr[i - 1].id < ui.id))) i--
   arr.splice(i, 0, ui)
-  const atBottom = logEl.value
-    ? logEl.value.scrollHeight - logEl.value.scrollTop - logEl.value.clientHeight < 120
-    : true
-  if (atBottom) nextTick(() => logEl.value?.scrollTo({ top: logEl.value.scrollHeight, behavior: 'smooth' }))
+  // New messages land at the top; keep the view pinned there unless the user
+  // has scrolled down into history.
+  const atTop = logEl.value ? logEl.value.scrollTop < 120 : true
+  if (atTop) nextTick(() => logEl.value?.scrollTo({ top: 0, behavior: 'smooth' }))
 }
 
 // --- SSE stream with challenge-response + auto-reconnect --------------------
@@ -281,9 +309,9 @@ let closedByUs = false
 async function connect() {
   try {
     connection.value = es ? 'reconnecting' : 'connecting'
-    const { nonce, challenge } = await $fetch<{ nonce: string; challenge: string }>(
+    const { nonce, challenge } = (await $fetch(
       `/api/room/${props.roomHash}/challenge`
-    )
+    )) as { nonce: string; challenge: string }
     const sig = await signWithMaster(props.record.masterPrivateKey, challenge)
 
     es = new EventSource(
@@ -358,9 +386,9 @@ async function destroyRoom() {
   destroying.value = true
   destroyError.value = ''
   try {
-    const { nonce, challenge } = await $fetch<{ nonce: string; challenge: string }>(
+    const { nonce, challenge } = (await $fetch(
       `/api/room/${props.roomHash}/challenge`
-    )
+    )) as { nonce: string; challenge: string }
     const sig = await signWithMaster(props.record.masterPrivateKey, challenge)
     await $fetch(`/api/room/${props.roomHash}/delete`, { method: 'POST', body: { nonce, sig } })
 
@@ -372,6 +400,53 @@ async function destroyRoom() {
     destroyError.value = e?.data?.statusMessage || e?.message || 'Failed to destroy room.'
     destroying.value = false
   }
+}
+
+// --- share message as image --------------------------------------------------
+const sharedId = ref<number | null>(null)
+let shareTimer: ReturnType<typeof setTimeout> | null = null
+
+function renderMessagePng(node: HTMLElement): Promise<Blob> {
+  return toBlob(node, {
+    // The card background is translucent over the page; bake in solid obsidian
+    // so the PNG looks right pasted onto any surface.
+    backgroundColor: '#0f131a',
+    pixelRatio: 2,
+    // Valueless data attributes read back as '' (falsy), so test for the
+    // attribute's presence rather than its value.
+    filter: (el) => !(el as HTMLElement).hasAttribute?.('data-share-exclude')
+  }).then((b) => {
+    if (!b) throw new Error('image render failed')
+    return b
+  })
+}
+
+async function shareMessage(m: UiMessage) {
+  const node = document.getElementById(`msg-${m.id}`)
+  if (!node) return
+  try {
+    // Hand the ClipboardItem the *promise* — Safari only allows the write if
+    // it is constructed synchronously within the user gesture.
+    await navigator.clipboard.write([
+      new ClipboardItem({ 'image/png': renderMessagePng(node) })
+    ])
+  } catch {
+    // Clipboard images unsupported (or denied) — fall back to a download.
+    try {
+      const blob = await renderMessagePng(node)
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `sma-alt-message-${m.id}.png`
+      a.click()
+      URL.revokeObjectURL(url)
+    } catch {
+      return
+    }
+  }
+  sharedId.value = m.id
+  if (shareTimer) clearTimeout(shareTimer)
+  shareTimer = setTimeout(() => (sharedId.value = null), 1800)
 }
 
 // --- utilities -------------------------------------------------------------
@@ -398,10 +473,10 @@ let reapTimer: ReturnType<typeof setInterval>
 onMounted(async () => {
   // Paint cached plaintext instantly (survives epoch-key destruction).
   const cached = await idbListMessages(props.roomHash)
-  for (const c of cached.sort((a, b) => a.id - b.id)) {
+  for (const c of cached.sort((a, b) => b.ts - a.ts)) {
     if (seen.has(c.id)) continue
     seen.add(c.id)
-    const { hue, label } = await avatarFor(c.ephemeral_pubkey)
+    const { hue, label } = avatarForAlias(c.alias)
     insertSorted({
       id: c.id, alias: c.alias, text: c.text, ts: c.ts, hue, label, epoch_id: c.epoch_id, undecryptable: false
     })
@@ -418,6 +493,7 @@ onBeforeUnmount(() => {
   closedByUs = true
   es?.close()
   if (reconnectTimer) clearTimeout(reconnectTimer)
+  if (shareTimer) clearTimeout(shareTimer)
   clearInterval(clockTimer)
   clearInterval(reapTimer)
 })
