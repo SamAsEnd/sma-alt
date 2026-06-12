@@ -97,6 +97,36 @@
       </div>
 
       <p v-if="error" class="mt-6 text-sm text-rose-400">{{ error }}</p>
+
+      <!-- Rooms hosted from this browser (keys live in local IndexedDB only) -->
+      <ClientOnly>
+        <div v-if="myRooms.length" class="mt-12 w-full max-w-3xl text-left">
+          <h2 class="mb-3 flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-slate-500">
+            <svg viewBox="0 0 24 24" class="h-3.5 w-3.5 text-accent" fill="none" stroke="currentColor" stroke-width="1.8">
+              <rect x="5" y="11" width="14" height="9" rx="2" />
+              <path d="M8 11V8a4 4 0 018 0v3" stroke-linecap="round" />
+            </svg>
+            Your rooms
+            <span class="text-slate-600 normal-case">— keys held by this browser</span>
+          </h2>
+          <ul class="space-y-2">
+            <li v-for="r in myRooms" :key="r.room_hash">
+              <NuxtLink
+                :to="`/room/${r.room_hash}`"
+                class="card group flex items-center justify-between gap-3 px-4 py-3 transition-colors hover:border-accent/40"
+              >
+                <span class="hash-pill truncate">{{ truncateHash(r.room_hash) }}</span>
+                <span class="flex shrink-0 items-center gap-3">
+                  <span class="font-mono text-[10px] text-slate-500">{{ remainingFor(r) }}</span>
+                  <svg viewBox="0 0 24 24" class="h-4 w-4 text-slate-600 transition-colors group-hover:text-accent" fill="none" stroke="currentColor" stroke-width="1.8">
+                    <path d="M9 6l6 6-6 6" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </span>
+              </NuxtLink>
+            </li>
+          </ul>
+        </div>
+      </ClientOnly>
     </section>
 
     <!-- Footer -->
@@ -114,7 +144,13 @@ import {
   generateEpochKeypairs,
   epochRange
 } from '~/composables/useCrypto'
-import { idbPutRoom, idbPutEpoch } from '~/composables/useIdb'
+import {
+  idbPutRoom,
+  idbPutEpoch,
+  idbListRooms,
+  idbPurgeRoom,
+  type HostRoomRecord
+} from '~/composables/useIdb'
 
 const ROOM_LIFETIME_HOURS = 24 * 7 // pre-publish epoch keys for the full 7-day room life
 
@@ -128,6 +164,38 @@ const error = ref('')
 
 const joinInput = ref('')
 const joinError = ref('')
+
+// --- rooms this browser hosts (private keys in IndexedDB) -------------------
+const myRooms = ref<HostRoomRecord[]>([])
+
+onMounted(async () => {
+  try {
+    const rooms = await idbListRooms()
+    const nowMs = Date.now()
+    const live: HostRoomRecord[] = []
+    for (const r of rooms) {
+      // Self-erase: the server already dropped expired rooms, so purge their
+      // local keys and cached plaintext instead of listing dead links.
+      if (new Date(r.expires_at).getTime() <= nowMs) await idbPurgeRoom(r.room_hash)
+      else live.push(r)
+    }
+    live.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+    myRooms.value = live
+  } catch {
+    /* IndexedDB unavailable — just skip the list */
+  }
+})
+
+function truncateHash(h: string) {
+  return h.length > 20 ? `${h.slice(0, 10)}…${h.slice(-8)}` : h
+}
+
+function remainingFor(r: HostRoomRecord) {
+  const ms = Math.max(0, new Date(r.expires_at).getTime() - Date.now())
+  const d = Math.floor(ms / 86_400_000)
+  const h = Math.floor((ms % 86_400_000) / 3_600_000)
+  return d > 0 ? `${d}d ${h}h left` : `${h}h ${Math.floor((ms % 3_600_000) / 60_000)}m left`
+}
 
 async function generateRoom() {
   if (generating.value) return
@@ -161,13 +229,13 @@ async function generateRoom() {
     phase.value = 'registering room…'
     phaseDetail.value = 'publishing public keys'
     await nextTick()
-    const res = await $fetch<{ room_hash: string }>('/api/room/create', {
+    const res = (await $fetch('/api/room/create', {
       method: 'POST',
       body: {
         public_key: master.publicKeyB64,
         epochs: epochs.map((e) => ({ epoch_id: e.epoch_id, public_key: e.public_key, sig: e.sig }))
       }
-    })
+    })) as { room_hash: string }
     progress.value = 92
 
     // 4) Persist host secrets to IndexedDB (private keys never hit the wire).

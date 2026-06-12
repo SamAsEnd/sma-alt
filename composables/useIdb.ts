@@ -103,6 +103,9 @@ export const idbGetRoom = (roomHash: string) =>
 export const idbDeleteRoom = (roomHash: string) =>
   tx('rooms', 'readwrite', (s) => s.delete(roomHash))
 
+export const idbListRooms = () =>
+  tx<HostRoomRecord[]>('rooms', 'readonly', (s) => s.getAll())
+
 // --- epochs ----------------------------------------------------------------
 export const idbPutEpoch = (e: EpochRecord) =>
   tx('epochs', 'readwrite', (s) => s.put(e))
