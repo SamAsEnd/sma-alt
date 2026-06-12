@@ -107,6 +107,50 @@ test('index: epoch is null when current hour has no published key', async () => 
 })
 
 // ---------------------------------------------------------------------------
+// check.post (bulk existence)
+// ---------------------------------------------------------------------------
+test('check: 400 on missing, empty, oversized or malformed input', async () => {
+  assert.equal((await api('/api/room/check', { method: 'POST' })).status, 400)
+  assert.equal((await api('/api/room/check', { method: 'POST', body: {} })).status, 400)
+  assert.equal((await api('/api/room/check', { method: 'POST', body: { hashes: [] } })).status, 400)
+  assert.equal((await api('/api/room/check', { method: 'POST', body: { hashes: 'not-an-array' } })).status, 400)
+  assert.equal(
+    (await api('/api/room/check', { method: 'POST', body: { hashes: Array(101).fill('h') } })).status,
+    400
+  )
+  assert.equal((await api('/api/room/check', { method: 'POST', body: { hashes: [123] } })).status, 400)
+  assert.equal((await api('/api/room/check', { method: 'POST', body: { hashes: [''] } })).status, 400)
+  assert.equal(
+    (await api('/api/room/check', { method: 'POST', body: { hashes: ['x'.repeat(200)] } })).status,
+    400
+  )
+})
+
+test('check: returns only rooms that exist, and reflects deletion', async () => {
+  const a = await createRoom()
+  const b = await createRoom()
+
+  let res = await api('/api/room/check', {
+    method: 'POST',
+    body: { hashes: [a.roomHash, 'does-not-exist', b.roomHash] }
+  })
+  assert.equal(res.status, 200)
+  assert.deepEqual(new Set(res.data.existing), new Set([a.roomHash, b.roomHash]))
+
+  // Destroy room A via the challenge flow; the check must now exclude it.
+  const ch = await api(`/api/room/${a.roomHash}/challenge`)
+  const sig = await a.master.sign(ch.data.challenge)
+  await api(`/api/room/${a.roomHash}/delete`, { method: 'POST', body: { nonce: ch.data.nonce, sig } })
+
+  res = await api('/api/room/check', {
+    method: 'POST',
+    body: { hashes: [a.roomHash, b.roomHash] }
+  })
+  assert.equal(res.status, 200)
+  assert.deepEqual(res.data.existing, [b.roomHash])
+})
+
+// ---------------------------------------------------------------------------
 // message.post
 // ---------------------------------------------------------------------------
 test('message: 400 on incomplete bundle', async () => {

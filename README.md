@@ -103,6 +103,7 @@ master private key without ever sending it:
 | Method & path | Purpose |
 | --- | --- |
 | `POST /api/room/create` | Register a room: master public key + signed epoch public keys. |
+| `POST /api/room/check` | Bulk existence check: `{ hashes: [...] }` → `{ existing: [...] }` (max 100). Lets hosts prune locally-stored rooms the server has forgotten. |
 | `GET  /api/room/:hash` | Public room descriptor for senders (master key + current epoch key). |
 | `POST /api/room/:hash/message` | Drop an encrypted bundle `{ epoch_id, ephemeral_pubkey, encrypted_payload }`. |
 | `POST /api/room/:hash/ping` | Presence heartbeat (random per-tab `session_id`, every 20s). |
