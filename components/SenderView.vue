@@ -133,7 +133,7 @@ onBeforeUnmount(() => {
 
 onMounted(async () => {
   try {
-    const info = await $fetch<RoomInfo>(`/api/room/${props.roomHash}`)
+    const info = (await $fetch(`/api/room/${props.roomHash}`)) as RoomInfo
 
     // Trust the URL hash, not the server: the returned master key must hash
     // to the room hash, and the epoch key must be signed by that master key.
