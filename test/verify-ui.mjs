@@ -167,6 +167,78 @@ try {
   ok('landing page lists hosted room with lifetime', roomsOk)
   await host.screenshot({ path: '/tmp/verify-landing.png' })
 
+  // ---- landing prunes rooms the server no longer knows (bulk check) ---------
+  await host.evaluate(async () => {
+    await new Promise((resolve, reject) => {
+      const open = indexedDB.open('sma-alt', 1)
+      open.onsuccess = () => {
+        const t = open.result.transaction('rooms', 'readwrite')
+        t.objectStore('rooms').put({
+          room_hash: 'ghost-room-not-on-server',
+          publicKeyB64: 'x',
+          created_at: new Date().toISOString(),
+          expires_at: new Date(Date.now() + 86_400_000).toISOString()
+        })
+        t.oncomplete = resolve
+        t.onerror = () => reject(t.error)
+      }
+      open.onerror = () => reject(open.error)
+    })
+  })
+  await host.reload({ waitUntil: 'networkidle2' })
+  await new Promise((r) => setTimeout(r, 1000))
+  const ghostListed = await host.evaluate(() =>
+    [...document.querySelectorAll('a[href^="/room/"]')].some((l) => l.getAttribute('href').includes('ghost-room'))
+  )
+  const ghostPurged = await host.evaluate(
+    () =>
+      new Promise((resolve) => {
+        const open = indexedDB.open('sma-alt', 1)
+        open.onsuccess = () => {
+          const req = open.result.transaction('rooms').objectStore('rooms').get('ghost-room-not-on-server')
+          req.onsuccess = () => resolve(req.result === undefined)
+          req.onerror = () => resolve(false)
+        }
+        open.onerror = () => resolve(false)
+      })
+  )
+  ok('landing prunes server-forgotten rooms locally', !ghostListed && ghostPurged)
+
+  // ---- destroy room wipes server and local state -----------------------------
+  await host.goto(roomUrl, { waitUntil: 'networkidle2' })
+  await host.waitForFunction(() => document.body.innerText.includes('Destroy Room'), { timeout: 10000 })
+  await host.evaluate(() => {
+    [...document.querySelectorAll('button')].find((b) => b.textContent.includes('Destroy Room')).click()
+  })
+  await host.waitForFunction(() => document.body.innerText.includes('Destroy this room?'), { timeout: 5000 })
+  await host.evaluate(() => {
+    [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Destroy').click()
+  })
+  await host.waitForFunction(() => location.pathname === '/', { timeout: 10000 })
+  await new Promise((r) => setTimeout(r, 800))
+  const destroyedState = await host.evaluate(
+    (h) =>
+      new Promise((resolve) => {
+        const listed = [...document.querySelectorAll('a[href^="/room/"]')].some((l) =>
+          l.getAttribute('href').includes(h)
+        )
+        const open = indexedDB.open('sma-alt', 1)
+        open.onsuccess = () => {
+          const req = open.result.transaction('rooms').objectStore('rooms').get(h)
+          req.onsuccess = () => resolve({ listed, inIdb: req.result !== undefined })
+          req.onerror = () => resolve({ listed, inIdb: true })
+        }
+        open.onerror = () => resolve({ listed, inIdb: true })
+      }),
+    roomHash
+  )
+  const serverGone = (await fetch(`${BASE}/api/room/${roomHash}`)).status === 404
+  ok(
+    'destroy removes room on server and locally',
+    !destroyedState.listed && !destroyedState.inIdb && serverGone,
+    JSON.stringify({ ...destroyedState, serverGone })
+  )
+
   await senderCtx.close()
   ok('no console errors on host page', consoleErrors.length === 0, consoleErrors.slice(0, 3).join(' | '))
 } finally {
