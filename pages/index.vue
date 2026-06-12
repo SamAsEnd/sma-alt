@@ -172,13 +172,37 @@ onMounted(async () => {
   try {
     const rooms = await idbListRooms()
     const nowMs = Date.now()
-    const live: HostRoomRecord[] = []
+    let live: HostRoomRecord[] = []
     for (const r of rooms) {
       // Self-erase: the server already dropped expired rooms, so purge their
       // local keys and cached plaintext instead of listing dead links.
       if (new Date(r.expires_at).getTime() <= nowMs) await idbPurgeRoom(r.room_hash)
       else live.push(r)
     }
+
+    // The server is the source of truth for existence: rooms destroyed from
+    // another device or erased server-side get purged locally too. One bulk
+    // request checks them all; on network failure we keep the local list
+    // rather than wrongly wiping keys.
+    if (live.length) {
+      try {
+        const existing = new Set<string>()
+        // The endpoint caps a request at 100 hashes; chunk just in case.
+        for (let i = 0; i < live.length; i += 100) {
+          const res = (await $fetch('/api/room/check', {
+            method: 'POST',
+            body: { hashes: live.slice(i, i + 100).map((r) => r.room_hash) }
+          })) as { existing: string[] }
+          for (const h of res.existing) existing.add(h)
+        }
+        const gone = live.filter((r) => !existing.has(r.room_hash))
+        for (const r of gone) await idbPurgeRoom(r.room_hash)
+        live = live.filter((r) => existing.has(r.room_hash))
+      } catch {
+        /* offline or server unreachable — show the local list as-is */
+      }
+    }
+
     live.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
     myRooms.value = live
   } catch {
